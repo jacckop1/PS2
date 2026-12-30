@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 MAX_ISO = 9_000_000_000
@@ -67,6 +68,10 @@ def find_member(tool: str, archive: Path, requested: str) -> tuple[str, int]:
         elif " = " in line:
             key, value = line.split(" = ", 1)
             record[key] = value
+    return select_member(candidates, requested)
+
+
+def select_member(candidates: list[tuple[str, int]], requested: str) -> tuple[str, int]:
     if requested:
         normalized = requested.replace("\\", "/").casefold()
         candidates = [entry for entry in candidates
@@ -106,6 +111,26 @@ def extract_one(tool: str, archive: Path, member: str, size: int, output: Path) 
                     process.kill()
 
 
+
+def extract_zip(archive: Path, output: Path, requested: str) -> None:
+    with zipfile.ZipFile(archive) as zipped:
+        candidates = [(info.filename, info.file_size) for info in zipped.infolist()
+                      if not info.is_dir() and info.filename.lower().endswith(".iso")
+                      and not any(ord(c) < 32 for c in info.filename)]
+        name, size = select_member(candidates, requested)
+        if shutil.disk_usage(output.parent).free < size + 2 * 1024**3:
+            raise ValueError("Not enough runner disk space for this ISO and the build.")
+        print(f"Extracting {name!r} ({size / 1024**3:.2f} GiB)")
+        written = 0
+        with zipped.open(name) as source, output.open("xb") as target:
+            while chunk := source.read(BLOCK):
+                written += len(chunk)
+                if written > size or written > MAX_ISO:
+                    raise ValueError("Extracted ISO exceeded its declared size.")
+                target.write(chunk)
+        if written != size:
+            raise ValueError("ZIP extraction failed or the archive is incomplete.")
+
 def prepare(source: Path, output: Path, member: str) -> None:
     if not source.is_file() or not 0 < source.stat().st_size <= MAX_ISO:
         raise ValueError("Download must be a non-empty file of at most 9 GB.")
@@ -117,11 +142,14 @@ def prepare(source: Path, output: Path, member: str) -> None:
         return
     if not is_archive(source):
         raise ValueError("Expected a PS2 ISO or a complete ZIP, RAR, or 7z archive.")
-    tool = find_7zip()
-    name, size = find_member(tool, source, member)
-    print(f"Extracting {name!r} ({size / 1024**3:.2f} GiB)")
     try:
-        extract_one(tool, source, name, size, output)
+        if zipfile.is_zipfile(source):
+            extract_zip(source, output, member)
+        else:
+            tool = find_7zip()
+            name, size = find_member(tool, source, member)
+            print(f"Extracting {name!r} ({size / 1024**3:.2f} GiB)")
+            extract_one(tool, source, name, size, output)
         if not iso_image(output):
             raise ValueError("The extracted file is not a 2048-byte-sector ISO 9660 image.")
     except BaseException:
@@ -139,7 +167,7 @@ def main() -> int:
     start = time.monotonic()
     try:
         prepare(args.source, args.output, args.member)
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, zipfile.BadZipFile, RuntimeError) as error:
         parser.exit(1, f"ISO preparation failed: {error}\n")
     print(f"ISO ready in {time.monotonic() - start:.1f} seconds.")
     return 0
