@@ -25,8 +25,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 180
     env:
-      GAME_URL: ${{ inputs.game_url }
-      APP_NAME: ${{ inputs.app_name }
+      GAME_URL: ${{ inputs.game_url }}
+      APP_NAME: ${{ inputs.app_name }}
 
     steps:
       - name: Check out the fork
@@ -131,7 +131,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $outputDir = Join-Path $env:RUNNER_TEMP "ps2-output"
-          $ipaPath = "${{ steps.build.outputs.ipa_path }"
+          $ipaPath = "${{ steps.build.outputs.ipa_path }}"
           $finalPath = python scripts/brand-ipa.py --ipa "$ipaPath" --app-name "$env:APP_NAME" --bundle-id "$env:BUNDLE_ID" --output-dir "$outputDir"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $finalPath)) {
             throw "Could not apply the requested app identity to the IPA."
@@ -141,7 +141,7 @@ jobs:
       - name: Publish to the ipa gaems release
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
           $tag = "ipa-gaems"
@@ -155,7 +155,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Could not update the ipa gaems release title." }
           }
 
-          $ipaPath = "${{ steps.brand.outputs.ipa_path }"
+          $ipaPath = "${{ steps.brand.outputs.ipa_path }}"
           gh release upload $tag "$ipaPath" --repo $repo --clobber
           if ($LASTEXITCODE -ne 0) { throw "Could not upload the IPA to the ipa gaems release." }
           Write-Host "Uploaded $([System.IO.Path]::GetFileName($ipaPath)) to the ipa gaems release."
