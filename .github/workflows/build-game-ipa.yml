@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: "Public direct HTTPS link to PS2 ISO, ZIP, RAR, or 7z; no credentials"
+        description: "Public direct HTTPS link to PS2 ISO/ZIP/RAR/7z, or homebrew-smoke to test"
         required: true
         type: string
       app_name:
@@ -59,6 +59,28 @@ jobs:
           "BUNDLE_ID=$bundleId" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Bundle ID: $bundleId"
 
+      - name: Generate original homebrew smoke-test archive
+        if: env.GAME_URL == 'homebrew-smoke'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $fixture = Join-Path $env:RUNNER_TEMP "homebrew-fixture"
+          $discDir = Join-Path $fixture "Game"
+          New-Item -ItemType Directory -Force -Path $discDir | Out-Null
+          $iso = Join-Path $discDir "PS2Apple-Test.iso"
+          python -c "import sys; from pathlib import Path; sys.path.insert(0, 'tests'); from make_dynamic_iso import make_dynamic_iso; make_dynamic_iso(Path(sys.argv[1]), visible_logo=True)" "$iso"
+          if ($LASTEXITCODE -ne 0) { throw "Could not generate the homebrew test ISO." }
+          $sevenZip = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+          if (!(Test-Path -LiteralPath $sevenZip)) { throw "7-Zip is missing from the runner." }
+          $archive = Join-Path $env:RUNNER_TEMP "source.download"
+          Push-Location $fixture
+          try {
+            & $sevenZip a -t7z -mx=1 -y "$archive" "Game"
+            if ($LASTEXITCODE -ne 0) { throw "Could not create the test 7z archive." }
+          } finally { Pop-Location }
+          Remove-Item -LiteralPath $fixture -Recurse -Force
+          Write-Host "Created a music-free synthetic PS2 homebrew fixture in a nested 7z archive."
+
       - name: Restore the official PS2Apple executable
         uses: actions/cache@v6.1.0
         with:
@@ -70,12 +92,15 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $timer = [System.Diagnostics.Stopwatch]::StartNew()
+          $isSmoke = $env:GAME_URL -eq "homebrew-smoke"
           $url = $null
-          if (-not [Uri]::TryCreate($env:GAME_URL, [UriKind]::Absolute, [ref]$url)) {
-            throw "Enter a direct HTTPS link to an ISO or archive."
-          }
-          if ($url.Scheme -ne "https" -or $url.UserInfo) {
-            throw "The game link must use HTTPS and must not contain embedded credentials."
+          if (!$isSmoke) {
+            if (-not [Uri]::TryCreate($env:GAME_URL, [UriKind]::Absolute, [ref]$url)) {
+              throw "Enter a direct HTTPS link to an ISO or archive."
+            }
+            if ($url.Scheme -ne "https" -or $url.UserInfo) {
+              throw "The game link must use HTTPS and must not contain embedded credentials."
+            }
           }
 
           $base = "https://github.com/royilkom-alt/PS2Apple/releases/download/v1.0.1"
@@ -84,8 +109,11 @@ jobs:
           $downloadPath = Join-Path $env:RUNNER_TEMP "source.download"
           $common = @('--fail', '--location', '--retry', '3', '--retry-delay', '3', '--proto', '=https', '--proto-redir', '=https')
           $downloadArgs = @('--parallel', '--parallel-max', '3', '--fail-early') + $common +
-            @('--max-filesize', '9000000000', '--output', $downloadPath, $url.AbsoluteUri,
-              '--next') + $common + @('--output', $checksums, "$base/SHA256SUMS.txt")
+            @('--output', $checksums, "$base/SHA256SUMS.txt")
+          if (!$isSmoke) {
+            $downloadArgs += @('--next') + $common +
+              @('--max-filesize', '9000000000', '--output', $downloadPath, $url.AbsoluteUri)
+          }
           if (!(Test-Path -LiteralPath $builder -PathType Leaf)) {
             $downloadArgs += @('--next') + $common +
               @('--output', $builder, "$base/PS2Apple-1.0.1-Windows-x64.exe")
@@ -143,8 +171,8 @@ jobs:
           & $builder --build $isoPath $outputDir $buildLog
           $exitCode = $LASTEXITCODE
           Write-Host ("PS2Apple build elapsed: {0:N1} minutes" -f $timer.Elapsed.TotalMinutes)
+          if (Test-Path -LiteralPath $buildLog) { Get-Content -LiteralPath $buildLog -Tail 120 }
           if ($exitCode -ne 0) {
-            if (Test-Path -LiteralPath $buildLog) { Get-Content -LiteralPath $buildLog -Tail 80 }
             throw "PS2Apple could not build this disc. It may use unsupported PS2 behavior."
           }
 
