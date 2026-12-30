@@ -1,0 +1,125 @@
+name: Build Game IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      game_url:
+        description: "Direct HTTPS link to an uncompressed PS2 .iso"
+        required: true
+        type: string
+      app_name:
+        description: "Name shown under the iPhone app icon"
+        required: true
+        type: string
+      bundle_id:
+        description: "Unique reverse-DNS identifier, e.g. com.jacckop1.ps2.godhand"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and brand IPA
+    runs-on: windows-latest
+    timeout-minutes: 180
+    env:
+      GAME_URL: \${{ inputs.game_url }}
+      APP_NAME: \${{ inputs.app_name }}
+      BUNDLE_ID: \${{ inputs.bundle_id }}
+
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@v4
+
+      - name: Download and validate the PS2 ISO
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $url = $null
+          if (-not [Uri]::TryCreate($env:GAME_URL, [UriKind]::Absolute, [ref]$url)) {
+            throw "Enter a direct HTTPS link to an ISO file."
+          }
+          if ($url.Scheme -ne "https" -or $url.UserInfo) {
+            throw "The game link must use HTTPS and must not contain embedded credentials."
+          }
+
+          $isoPath = Join-Path $env:RUNNER_TEMP "source.iso"
+          curl.exe --fail --location --retry 3 --retry-delay 3 --proto '=https' --proto-redir '=https' --max-filesize 9000000000 --output $isoPath "$env:GAME_URL"
+          if ($LASTEXITCODE -ne 0) {
+            throw "The ISO download failed. Use a public direct-download URL."
+          }
+          $iso = Get-Item -LiteralPath $isoPath
+          if ($iso.Length -lt 2048 -or $iso.Length -gt 9000000000) {
+            throw "The downloaded file is empty or exceeds the 9 GB build limit."
+          }
+          Write-Host ("Downloaded ISO: {0:N2} GB" -f ($iso.Length / 1GB))
+
+      - name: Download the verified PS2Apple builder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $base = "https://github.com/royilkom-alt/PS2Apple/releases/download/v1.0.1"
+          $builder = Join-Path $env:RUNNER_TEMP "PS2Apple-1.0.1-Windows-x64.exe"
+          $checksums = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
+          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' --output $builder "$base/PS2Apple-1.0.1-Windows-x64.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the PS2Apple builder." }
+          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' --output $checksums "$base/SHA256SUMS.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the PS2Apple checksum file." }
+
+          $line = Get-Content -LiteralPath $checksums | Where-Object { $_ -match "PS2Apple-1\.0\.1-Windows-x64\.exe" } | Select-Object -First 1
+          if (-not $line -or $line -notmatch "([A-Fa-f0-9]{64})") {
+            throw "The release checksum file did not list the Windows builder."
+          }
+          $expected = $Matches[1].ToUpperInvariant()
+          $actual = (Get-FileHash -LiteralPath $builder -Algorithm SHA256).Hash.ToUpperInvariant()
+          if ($actual -ne $expected) {
+            throw "The downloaded builder failed its SHA-256 check."
+          }
+          "PS2Apple release checksum verified."
+
+      - name: Build the game IPA
+        id: build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $builder = Join-Path $env:RUNNER_TEMP "PS2Apple-1.0.1-Windows-x64.exe"
+          $isoPath = Join-Path $env:RUNNER_TEMP "source.iso"
+          $outputDir = Join-Path $env:RUNNER_TEMP "ps2-output"
+          $buildLog = Join-Path $env:RUNNER_TEMP "ps2-build.log"
+          New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+
+          & $builder --build $isoPath $outputDir $buildLog
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            if (Test-Path -LiteralPath $buildLog) { Get-Content -LiteralPath $buildLog -Tail 80 }
+            throw "PS2Apple could not build this disc. It may use unsupported PS2 behavior."
+          }
+
+          $ipa = Get-ChildItem -LiteralPath $outputDir -Filter "*.ipa" -File |
+            Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -First 1
+          if (-not $ipa) { throw "PS2Apple finished without producing an IPA." }
+          "ipa_path=$($ipa.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Apply the app name and Bundle ID
+        id: brand
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outputDir = Join-Path $env:RUNNER_TEMP "ps2-output"
+          $ipaPath = "\${{ steps.build.outputs.ipa_path }}"
+          $finalPath = python scripts/brand-ipa.py --ipa "$ipaPath" --app-name "$env:APP_NAME" --bundle-id "$env:BUNDLE_ID" --output-dir "$outputDir"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $finalPath)) {
+            throw "Could not apply the requested app identity to the IPA."
+          }
+          "ipa_path=$finalPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload the IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps2-ipa-\${{ github.run_number }}
+          path: \${{ steps.brand.outputs.ipa_path }}
+          if-no-files-found: error
+          retention-days: 30
