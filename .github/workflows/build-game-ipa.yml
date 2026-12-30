@@ -4,30 +4,29 @@ on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: "Public direct HTTPS link to an uncompressed PS2 .iso; do not use a credentialed URL"
+        description: "Public direct HTTPS link to an uncompressed PS2 .iso; no credentials in the URL"
         required: true
         type: string
       app_name:
-        description: "Name shown under the iPhone app icon"
-        required: true
-        type: string
-      bundle_id:
-        description: "Unique reverse-DNS identifier, e.g. com.jacckop1.ps2.godhand"
+        description: "Exact game title for the app and IPA filename"
         required: true
         type: string
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: ipa-gaems-release
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build and brand IPA
+    name: Build and publish IPA
     runs-on: windows-latest
     timeout-minutes: 180
     env:
-      GAME_URL: ${{ inputs.game_url }}
-      APP_NAME: ${{ inputs.app_name }}
-      BUNDLE_ID: ${{ inputs.bundle_id }}
+      GAME_URL: ${{ inputs.game_url }
+      APP_NAME: ${{ inputs.app_name }
 
     steps:
       - name: Check out the fork
@@ -38,15 +37,22 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Validate app identity
+      - name: Validate title and derive Bundle ID
         shell: pwsh
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:APP_NAME) -or $env:APP_NAME.Length -gt 100 -or $env:APP_NAME -match '[\x00-\x1f]') {
-            throw "App name must be 1–100 characters and contain no control characters."
+          $title = $env:APP_NAME.Trim()
+          if ([string]::IsNullOrWhiteSpace($title) -or $title.Length -gt 100 -or $title -match '[\x00-\x1f]') {
+            throw "Game title must be 1–100 characters and contain no control characters."
           }
-          if ($env:BUNDLE_ID.Length -gt 255 -or $env:BUNDLE_ID -notmatch '^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$') {
-            throw "Bundle ID must use reverse-DNS form, such as com.example.ps2.game."
+          $slug = [regex]::Replace($title.ToLowerInvariant(), '[^a-z0-9]+', '-').Trim('-')
+          if (-not $slug) {
+            throw "Use a game title with English letters or numbers so a valid Bundle ID can be created."
           }
+          if ($slug.Length -gt 120) { $slug = $slug.Substring(0, 120).Trim('-') }
+          $bundleId = "net.ikiraplus-ps2.$slug"
+          "APP_NAME=$title" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BUNDLE_ID=$bundleId" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Bundle ID: $bundleId"
 
       - name: Download and validate the PS2 ISO
         shell: pwsh
@@ -119,23 +125,37 @@ jobs:
           if (-not $ipa) { throw "PS2Apple finished without producing an IPA." }
           "ipa_path=$($ipa.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Apply the app name and Bundle ID
+      - name: Apply game title and Bundle ID
         id: brand
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $outputDir = Join-Path $env:RUNNER_TEMP "ps2-output"
-          $ipaPath = "${{ steps.build.outputs.ipa_path }}"
+          $ipaPath = "${{ steps.build.outputs.ipa_path }"
           $finalPath = python scripts/brand-ipa.py --ipa "$ipaPath" --app-name "$env:APP_NAME" --bundle-id "$env:BUNDLE_ID" --output-dir "$outputDir"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $finalPath)) {
             throw "Could not apply the requested app identity to the IPA."
           }
           "ipa_path=$finalPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Upload the IPA artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: ps2-ipa-${{ github.run_number }}
-          path: ${{ steps.brand.outputs.ipa_path }}
-          if-no-files-found: error
-          retention-days: 30
+      - name: Publish to the ipa gaems release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "ipa-gaems"
+          $repo = $env:GITHUB_REPOSITORY
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $repo --target $env:GITHUB_SHA --title "ipa gaems" --notes "Game-specific PS2Apple IPA builds."
+            if ($LASTEXITCODE -ne 0) { throw "Could not create the ipa gaems release." }
+          } else {
+            gh release edit $tag --repo $repo --title "ipa gaems"
+            if ($LASTEXITCODE -ne 0) { throw "Could not update the ipa gaems release title." }
+          }
+
+          $ipaPath = "${{ steps.brand.outputs.ipa_path }"
+          gh release upload $tag "$ipaPath" --repo $repo --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not upload the IPA to the ipa gaems release." }
+          Write-Host "Uploaded $([System.IO.Path]::GetFileName($ipaPath)) to the ipa gaems release."
