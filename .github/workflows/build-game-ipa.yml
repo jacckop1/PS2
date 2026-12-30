@@ -54,10 +54,17 @@ jobs:
           "BUNDLE_ID=$bundleId" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Bundle ID: $bundleId"
 
-      - name: Download and validate the PS2 ISO
+      - name: Restore the official PS2Apple executable
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/PS2Apple-1.0.1-Windows-x64.exe
+          key: ps2apple-windows-official-1.0.1-v1
+
+      - name: Download ISO and verify PS2Apple builder
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $timer = [System.Diagnostics.Stopwatch]::StartNew()
           $url = $null
           if (-not [Uri]::TryCreate($env:GAME_URL, [UriKind]::Absolute, [ref]$url)) {
             throw "Enter a direct HTTPS link to an ISO file."
@@ -66,28 +73,30 @@ jobs:
             throw "The game link must use HTTPS and must not contain embedded credentials."
           }
 
+          $base = "https://github.com/royilkom-alt/PS2Apple/releases/download/v1.0.1"
+          $builder = Join-Path $env:RUNNER_TEMP "PS2Apple-1.0.1-Windows-x64.exe"
+          $checksums = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
           $isoPath = Join-Path $env:RUNNER_TEMP "source.iso"
-          curl.exe --fail --location --retry 3 --retry-delay 3 --proto '=https' --proto-redir '=https' --max-filesize 9000000000 --output $isoPath "$env:GAME_URL"
-          if ($LASTEXITCODE -ne 0) {
-            throw "The ISO download failed. Use a public direct-download URL."
+          $common = @('--fail', '--location', '--retry', '3', '--retry-delay', '3', '--proto', '=https', '--proto-redir', '=https')
+          $downloadArgs = @('--parallel', '--parallel-max', '3', '--fail-early') + $common +
+            @('--max-filesize', '9000000000', '--output', $isoPath, $url.AbsoluteUri,
+              '--next') + $common + @('--output', $checksums, "$base/SHA256SUMS.txt")
+          if (!(Test-Path -LiteralPath $builder -PathType Leaf)) {
+            $downloadArgs += @('--next') + $common +
+              @('--output', $builder, "$base/PS2Apple-1.0.1-Windows-x64.exe")
+          } else {
+            Write-Host "Using cached PS2Apple executable; checking against the official release checksum."
           }
+          & curl.exe @downloadArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "Download failed. Verify the public direct ISO link and try again."
+          }
+
           $iso = Get-Item -LiteralPath $isoPath
           if ($iso.Length -lt 2048 -or $iso.Length -gt 9000000000) {
             throw "The downloaded file is empty or exceeds the 9 GB build limit."
           }
           Write-Host ("Downloaded ISO: {0:N2} GB" -f ($iso.Length / 1GB))
-
-      - name: Download the verified PS2Apple builder
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $base = "https://github.com/royilkom-alt/PS2Apple/releases/download/v1.0.1"
-          $builder = Join-Path $env:RUNNER_TEMP "PS2Apple-1.0.1-Windows-x64.exe"
-          $checksums = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
-          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' --output $builder "$base/PS2Apple-1.0.1-Windows-x64.exe"
-          if ($LASTEXITCODE -ne 0) { throw "Could not download the PS2Apple builder." }
-          curl.exe --fail --location --retry 3 --proto '=https' --proto-redir '=https' --output $checksums "$base/SHA256SUMS.txt"
-          if ($LASTEXITCODE -ne 0) { throw "Could not download the PS2Apple checksum file." }
 
           $line = Get-Content -LiteralPath $checksums | Where-Object { $_ -match "PS2Apple-1\.0\.1-Windows-x64\.exe" } | Select-Object -First 1
           $checksumMatch = if ($line) { [regex]::Match($line, "([A-Fa-f0-9]{64})") }
@@ -97,9 +106,9 @@ jobs:
           $expected = $checksumMatch.Groups[1].Value.ToUpperInvariant()
           $actual = (Get-FileHash -LiteralPath $builder -Algorithm SHA256).Hash.ToUpperInvariant()
           if ($actual -ne $expected) {
-            throw "The downloaded builder failed its SHA-256 check."
+            throw "The downloaded or cached builder failed its SHA-256 check."
           }
-          "PS2Apple release checksum verified."
+          Write-Host ("Downloads and checksum verified in {0:N1} seconds." -f $timer.Elapsed.TotalSeconds)
 
       - name: Build the game IPA
         id: build
@@ -112,8 +121,10 @@ jobs:
           $buildLog = Join-Path $env:RUNNER_TEMP "ps2-build.log"
           New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 
+          $timer = [System.Diagnostics.Stopwatch]::StartNew()
           & $builder --build $isoPath $outputDir $buildLog
           $exitCode = $LASTEXITCODE
+          Write-Host ("PS2Apple build elapsed: {0:N1} minutes" -f $timer.Elapsed.TotalMinutes)
           if ($exitCode -ne 0) {
             if (Test-Path -LiteralPath $buildLog) { Get-Content -LiteralPath $buildLog -Tail 80 }
             throw "PS2Apple could not build this disc. It may use unsupported PS2 behavior."
