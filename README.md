@@ -20,6 +20,15 @@ PS2Apple builds an iPhone or iPad app from a PlayStation 2 ISO. Choose a disc on
 
 Install the v1.0.1 download above once to enable future updates. PS2Apple checks GitHub for a newer release for your platform and shows a notice in the app. It verifies the download and installs it when you quit from a writable folder. Use **Restart to Update** to install sooner or change the automatic setting in **Updates**. [Changelog](CHANGELOG.md)
 
+## Build one IPA from GitHub Actions
+
+1. Open **Actions → Build Game IPA → Run workflow**.
+2. Enter a public direct HTTPS link to an uncompressed PS2 ISO, the app display name, and a unique reverse-DNS Bundle ID.
+3. When the run succeeds, download the `ps2-ipa-<run number>` artifact from that run. Artifacts are kept for 30 days.
+4. The IPA is unsigned; sign it with your sideloading tool. On first launch, select the same ISO in Files.
+
+The workflow checks the SHA-256 of the PS2Apple builder, runs its Windows command-line build, applies the requested app identity, and uploads the IPA as an Actions artifact. The ISO is used to build the app but is not embedded in the IPA. The disc must still pass PS2Apple's boot and compatibility checks. Do not put credentials or private access tokens in the URL.
+
    <!-- YouTube Full Tutorial Button -->
 <div align="center">
 
