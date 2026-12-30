@@ -24,8 +24,9 @@ def brand_ipa(source: Path, app_name: str, bundle_id: str, output_dir: Path) -> 
         raise ValueError("Input must be a generated .ipa file.")
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", app_name).strip(".-_")[:80] or "PS2Game"
-    target = output_dir / f"{slug}.ipa"
+    file_stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", app_name).strip(" .")[:120] or "PS2Game"
+    short_name = re.sub(r"[^A-Za-z0-9._-]+", "-", app_name).strip(".-_")[:16] or "PS2Game"
+    target = output_dir / f"{file_stem}.ipa"
     fd, temporary_name = tempfile.mkstemp(prefix=".ipa-brand-", suffix=".partial", dir=output_dir)
     os.close(fd)
     temporary = Path(temporary_name)
@@ -42,7 +43,7 @@ def brand_ipa(source: Path, app_name: str, bundle_id: str, output_dir: Path) -> 
             if not isinstance(metadata, dict):
                 raise ValueError("The app Info.plist is malformed.")
             metadata["CFBundleDisplayName"] = app_name
-            metadata["CFBundleName"] = slug[:16] or "PS2Game"
+            metadata["CFBundleName"] = short_name
             metadata["CFBundleIdentifier"] = bundle_id
             replacement = plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY, sort_keys=False)
 
