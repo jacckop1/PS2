@@ -74,10 +74,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Could not download the PS2Apple checksum file." }
 
           $line = Get-Content -LiteralPath $checksums | Where-Object { $_ -match "PS2Apple-1\.0\.1-Windows-x64\.exe" } | Select-Object -First 1
-          if (-not $line -or $line -notmatch "([A-Fa-f0-9]{64})") {
+          $checksumMatch = if ($line) { [regex]::Match($line, "([A-Fa-f0-9]{64})") }
+          if (-not $line -or -not $checksumMatch.Success) {
             throw "The release checksum file did not list the Windows builder."
           }
-          $expected = $Matches[1].ToUpperInvariant()
+          $expected = $checksumMatch.Groups[1].Value.ToUpperInvariant()
           $actual = (Get-FileHash -LiteralPath $builder -Algorithm SHA256).Hash.ToUpperInvariant()
           if ($actual -ne $expected) {
             throw "The downloaded builder failed its SHA-256 check."
