@@ -23,11 +23,14 @@ Install the v1.0.1 download above once to enable future updates. PS2Apple checks
 ## Build one IPA from GitHub Actions
 
 1. Open **Actions → Build Game IPA → Run workflow**.
-2. Enter a public direct HTTPS link to the PS2 ISO and the exact game title.
-3. When the run succeeds, the workflow uploads the IPA to the GitHub Release titled **ipa gaems**. It does not save an Actions artifact.
-4. The app display name and IPA filename use the game title. The Bundle ID is generated as `net.ikiraplus-ps2.<game-title>`, using a lowercase hyphenated form of the title (for example, `net.ikiraplus-ps2.god-hand`). Rebuilding the same title replaces that release asset.
+2. Enter a public direct HTTPS link to a PS2 ISO or a complete, unencrypted ZIP, RAR, or 7z archive, and enter the exact game title.
+3. The workflow automatically finds the ISO even inside archive subfolders. For archives containing several ISO files, enter the exact internal path in the optional `iso_member` input. Split archives are not supported. Both the download and extracted ISO have a 9 GB size limit, subject to available runner disk space.
+4. When the run succeeds, the workflow uploads the IPA to the GitHub Release titled **ipa gaems**. It does not save an Actions artifact.
+5. The app display name and IPA filename use the game title. The Bundle ID is generated as `net.ikiraplus-ps2.<game-title>`, using a lowercase hyphenated form of the title (for example, `net.ikiraplus-ps2.god-hand`). Rebuilding the same title replaces that release asset.
 
-The workflow verifies the PS2Apple builder checksum, downloads the ISO, builds the IPA, and publishes it to the release. The ISO is not embedded in the IPA: on first launch, select that same ISO in Files. The IPA is unsigned and must be signed with a sideloading tool. Use a direct link to an ISO you are authorized to use; do not put credentials or private access tokens in the URL.
+The workflow downloads the game and builder concurrently, caches only the official PS2Apple executable, verifies its checksum, and extracts only the selected ISO without unpacking the whole archive. It reports actual download, preparation, and build time. The normal AOT compilation and boot checks remain enabled.
+
+The ISO is not embedded in the IPA: on first launch, select the same ISO in Files. The IPA is unsigned and must be signed with a sideloading tool. Use a direct link to an ISO you are authorized to use; do not put credentials or private access tokens in the URL.
 
    <!-- YouTube Full Tutorial Button -->
 <div align="center">
