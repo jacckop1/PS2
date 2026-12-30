@@ -23,11 +23,11 @@ Install the v1.0.1 download above once to enable future updates. PS2Apple checks
 ## Build one IPA from GitHub Actions
 
 1. Open **Actions → Build Game IPA → Run workflow**.
-2. Enter a public direct HTTPS link to an uncompressed PS2 ISO, the app display name, and a unique reverse-DNS Bundle ID.
-3. When the run succeeds, download the `ps2-ipa-<run number>` artifact from that run. Artifacts are kept for 30 days.
-4. The IPA is unsigned; sign it with your sideloading tool. On first launch, select the same ISO in Files.
+2. Enter a public direct HTTPS link to the PS2 ISO and the exact game title.
+3. When the run succeeds, the workflow uploads the IPA to the GitHub Release titled **ipa gaems**. It does not save an Actions artifact.
+4. The app display name and IPA filename use the game title. The Bundle ID is generated as `net.ikiraplus-ps2.<game-title>`, using a lowercase hyphenated form of the title (for example, `net.ikiraplus-ps2.god-hand`). Rebuilding the same title replaces that release asset.
 
-The workflow checks the SHA-256 of the PS2Apple builder, runs its Windows command-line build, applies the requested app identity, and uploads the IPA as an Actions artifact. The ISO is used to build the app but is not embedded in the IPA. The disc must still pass PS2Apple's boot and compatibility checks. Do not put credentials or private access tokens in the URL.
+The workflow verifies the PS2Apple builder checksum, downloads the ISO, builds the IPA, and publishes it to the release. The ISO is not embedded in the IPA: on first launch, select that same ISO in Files. The IPA is unsigned and must be signed with a sideloading tool. Use a direct link to an ISO you are authorized to use; do not put credentials or private access tokens in the URL.
 
    <!-- YouTube Full Tutorial Button -->
 <div align="center">
