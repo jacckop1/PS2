@@ -4,12 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       game_url:
-        description: "Public direct HTTPS link to an uncompressed PS2 .iso; no credentials in the URL"
+        description: "Public direct HTTPS link to PS2 ISO, ZIP, RAR, or 7z; no credentials"
         required: true
         type: string
       app_name:
         description: "Exact game title for the app and IPA filename"
         required: true
+        type: string
+      iso_member:
+        description: "Optional exact ISO path inside the archive (only needed if it contains several ISOs)"
+        required: false
         type: string
 
 permissions:
@@ -27,6 +31,7 @@ jobs:
     env:
       GAME_URL: ${{ inputs.game_url }}
       APP_NAME: ${{ inputs.app_name }}
+      ISO_MEMBER: ${{ inputs.iso_member }}
 
     steps:
       - name: Check out the fork
@@ -60,14 +65,14 @@ jobs:
           path: ${{ runner.temp }}/PS2Apple-1.0.1-Windows-x64.exe
           key: ps2apple-windows-official-1.0.1-v1
 
-      - name: Download ISO and verify PS2Apple builder
+      - name: Download game and verify PS2Apple builder
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $timer = [System.Diagnostics.Stopwatch]::StartNew()
           $url = $null
           if (-not [Uri]::TryCreate($env:GAME_URL, [UriKind]::Absolute, [ref]$url)) {
-            throw "Enter a direct HTTPS link to an ISO file."
+            throw "Enter a direct HTTPS link to an ISO or archive."
           }
           if ($url.Scheme -ne "https" -or $url.UserInfo) {
             throw "The game link must use HTTPS and must not contain embedded credentials."
@@ -76,10 +81,10 @@ jobs:
           $base = "https://github.com/royilkom-alt/PS2Apple/releases/download/v1.0.1"
           $builder = Join-Path $env:RUNNER_TEMP "PS2Apple-1.0.1-Windows-x64.exe"
           $checksums = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
-          $isoPath = Join-Path $env:RUNNER_TEMP "source.iso"
+          $downloadPath = Join-Path $env:RUNNER_TEMP "source.download"
           $common = @('--fail', '--location', '--retry', '3', '--retry-delay', '3', '--proto', '=https', '--proto-redir', '=https')
           $downloadArgs = @('--parallel', '--parallel-max', '3', '--fail-early') + $common +
-            @('--max-filesize', '9000000000', '--output', $isoPath, $url.AbsoluteUri,
+            @('--max-filesize', '9000000000', '--output', $downloadPath, $url.AbsoluteUri,
               '--next') + $common + @('--output', $checksums, "$base/SHA256SUMS.txt")
           if (!(Test-Path -LiteralPath $builder -PathType Leaf)) {
             $downloadArgs += @('--next') + $common +
@@ -89,14 +94,14 @@ jobs:
           }
           & curl.exe @downloadArgs
           if ($LASTEXITCODE -ne 0) {
-            throw "Download failed. Verify the public direct ISO link and try again."
+            throw "Download failed. Verify the public direct game link and try again."
           }
 
-          $iso = Get-Item -LiteralPath $isoPath
-          if ($iso.Length -lt 2048 -or $iso.Length -gt 9000000000) {
+          $download = Get-Item -LiteralPath $downloadPath
+          if ($download.Length -lt 1 -or $download.Length -gt 9000000000) {
             throw "The downloaded file is empty or exceeds the 9 GB build limit."
           }
-          Write-Host ("Downloaded ISO: {0:N2} GB" -f ($iso.Length / 1GB))
+          Write-Host ("Downloaded game file: {0:N2} GB" -f ($download.Length / 1GB))
 
           $line = Get-Content -LiteralPath $checksums | Where-Object { $_ -match "PS2Apple-1\.0\.1-Windows-x64\.exe" } | Select-Object -First 1
           $checksumMatch = if ($line) { [regex]::Match($line, "([A-Fa-f0-9]{64})") }
@@ -109,6 +114,19 @@ jobs:
             throw "The downloaded or cached builder failed its SHA-256 check."
           }
           Write-Host ("Downloads and checksum verified in {0:N1} seconds." -f $timer.Elapsed.TotalSeconds)
+
+      - name: Prepare the ISO from the game download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $downloadPath = Join-Path $env:RUNNER_TEMP "source.download"
+          $isoPath = Join-Path $env:RUNNER_TEMP "source.iso"
+          $prepareArgs = @("scripts/prepare-iso.py", "--source", $downloadPath, "--output", $isoPath)
+          if ($env:ISO_MEMBER) { $prepareArgs += @("--member", $env:ISO_MEMBER) }
+          & python @prepareArgs
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $isoPath -PathType Leaf)) {
+            throw "Could not prepare a valid PS2 ISO from the game download."
+          }
 
       - name: Build the game IPA
         id: build
