@@ -168,12 +168,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 
           $timer = [System.Diagnostics.Stopwatch]::StartNew()
-          & $builder --build $isoPath $outputDir $buildLog
-          $exitCode = $LASTEXITCODE
-          Write-Host ("PS2Apple build elapsed: {0:N1} minutes" -f $timer.Elapsed.TotalMinutes)
-          if (Test-Path -LiteralPath $buildLog) { Get-Content -LiteralPath $buildLog -Tail 120 }
+          # The packaged Windows builder is a GUI-subsystem EXE. Wait for the
+          # actual process instead of reading LASTEXITCODE from a previous command.
+          $arguments = @('--build', ('"{0}"' -f $isoPath), ('"{0}"' -f $outputDir), ('"{0}"' -f $buildLog))
+          $process = Start-Process -FilePath $builder -ArgumentList $arguments -Wait -PassThru
+          $exitCode = $process.ExitCode
+          Write-Host ("PS2Apple build elapsed: {0:N1} minutes; exit code: {1}" -f $timer.Elapsed.TotalMinutes, $exitCode)
+          if (Test-Path -LiteralPath $buildLog) {
+            Get-Content -LiteralPath $buildLog -Tail 120
+          } else {
+            throw "PS2Apple did not write a build log (exit code $exitCode)."
+          }
           if ($exitCode -ne 0) {
-            throw "PS2Apple could not build this disc. It may use unsupported PS2 behavior."
+            throw "PS2Apple could not build this disc (exit code $exitCode). See the build log above."
           }
 
           $ipa = Get-ChildItem -LiteralPath $outputDir -Filter "*.ipa" -File |
